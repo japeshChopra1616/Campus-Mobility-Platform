@@ -34,6 +34,8 @@ jobs:
 
   deploy:
     needs: ci
+    # Skip (instead of failing) until the AWS settings exist in the repository (see deploy/AWS_SETUP.md).
+    if: ${{ vars.AWS_REGION != '' }}
     runs-on: ubuntu-latest
     environment: production
     steps:
