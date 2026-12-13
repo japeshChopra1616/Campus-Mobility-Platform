@@ -1,0 +1,37 @@
+# Local development stack.
+#   Database only (for `npm start` / `npm test` on your machine):  docker compose up -d db
+#   Full app in containers (API + built React client):              docker compose up --build
+#   Then open http://localhost:3000
+services:
+  db:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: campus
+      POSTGRES_PASSWORD: campus
+      POSTGRES_DB: campus_mobility
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      # Creates a second, separate database used only by the automated tests.
+      - ./docker/create-test-db.sql:/docker-entrypoint-initdb.d/create-test-db.sql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U campus -d campus_mobility"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  api:
+    build: .
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgres://campus:campus@db:5432/campus_mobility
+      TOKEN_SECRET: local-docker-secret-not-for-production
+      NODE_ENV: production
+    ports:
+      - "3000:3000"
+
+volumes:
+  pgdata:

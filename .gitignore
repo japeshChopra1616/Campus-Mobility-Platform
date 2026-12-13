@@ -1,0 +1,19 @@
+# dependencies
+node_modules/
+client/node_modules/
+
+# build output
+client/dist/
+coverage/
+
+# secrets — never commit these
+.env
+*.pem
+
+# logs and OS files
+*.log
+.DS_Store
+Thumbs.db
+
+# personal interview notes (keep out of the public repo)
+INTERVIEW_GUIDE.md

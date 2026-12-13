@@ -1,0 +1,109 @@
+# CD: on every merge to main, run CI, then deploy to AWS:
+#   1. build the Docker image and push it to ECR
+#   2. tell the EC2 instance (via SSM, no SSH keys) to pull and restart the container
+#   3. build the React client, upload it to S3, and refresh CloudFront
+#   4. smoke-test /api/v1/health through CloudFront
+#
+# AWS access uses GitHub OIDC (short-lived credentials), no stored AWS keys.
+# Repository settings needed (Settings -> Secrets and variables -> Actions):
+#   secret   AWS_ROLE_ARN                 IAM role GitHub may assume
+#   variable AWS_REGION                   e.g. ap-south-1
+#   variable ECR_REPOSITORY               e.g. campus-mobility-api
+#   variable EC2_INSTANCE_ID              e.g. i-0123456789abcdef0
+#   variable S3_BUCKET                    bucket holding the React build
+#   variable CLOUDFRONT_DISTRIBUTION_ID   e.g. E1ABCDEF2GHIJK
+#   variable APP_URL                      e.g. https://d1234abcd.cloudfront.net
+name: Deploy
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  id-token: write   # for OIDC
+  contents: read
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+jobs:
+  ci:
+    uses: ./.github/workflows/ci.yml
+
+  deploy:
+    needs: ci
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - name: Log in to Amazon ECR
+        id: ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Build and push the API image
+        id: image
+        env:
+          REGISTRY: ${{ steps.ecr.outputs.registry }}
+          REPO: ${{ vars.ECR_REPOSITORY }}
+        run: |
+          IMAGE="$REGISTRY/$REPO:${GITHUB_SHA}"
+          docker build -t "$IMAGE" -t "$REGISTRY/$REPO:latest" .
+          docker push "$IMAGE"
+          docker push "$REGISTRY/$REPO:latest"
+          echo "image=$IMAGE" >> "$GITHUB_OUTPUT"
+
+      - name: Deploy the container on EC2 (via SSM)
+        env:
+          IMAGE: ${{ steps.image.outputs.image }}
+          INSTANCE: ${{ vars.EC2_INSTANCE_ID }}
+          REGION: ${{ vars.AWS_REGION }}
+        run: |
+          PARAMS=$(jq -n --rawfile script deploy/ec2-deploy.sh --arg image "$IMAGE" --arg region "$REGION" \
+            '{commands: ["export IMAGE=\($image) AWS_REGION=\($region)", $script]}')
+          CMD_ID=$(aws ssm send-command --instance-ids "$INSTANCE" --document-name AWS-RunShellScript \
+            --comment "Deploy $GITHUB_SHA" --parameters "$PARAMS" --query Command.CommandId --output text)
+          aws ssm wait command-executed --command-id "$CMD_ID" --instance-id "$INSTANCE" || true
+          aws ssm get-command-invocation --command-id "$CMD_ID" --instance-id "$INSTANCE" \
+            --query '{Status:Status,Output:StandardOutputContent,Error:StandardErrorContent}' --output json
+          STATUS=$(aws ssm get-command-invocation --command-id "$CMD_ID" --instance-id "$INSTANCE" --query Status --output text)
+          test "$STATUS" = "Success"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: client/package-lock.json
+
+      - name: Build the React client
+        working-directory: client
+        run: npm ci && npm run build
+
+      - name: Upload the client to S3 and refresh CloudFront
+        env:
+          BUCKET: ${{ vars.S3_BUCKET }}
+          DIST: ${{ vars.CLOUDFRONT_DISTRIBUTION_ID }}
+        run: |
+          # Hashed asset files never change, so browsers may cache them for a year;
+          # index.html must always be fresh so new deploys are picked up.
+          aws s3 sync client/dist/assets "s3://$BUCKET/assets" --delete --cache-control "public,max-age=31536000,immutable"
+          aws s3 cp client/dist/index.html "s3://$BUCKET/index.html" --cache-control "no-cache"
+          aws cloudfront create-invalidation --distribution-id "$DIST" --paths "/index.html" "/"
+
+      - name: Smoke test
+        env:
+          APP_URL: ${{ vars.APP_URL }}
+        run: |
+          for i in $(seq 1 20); do
+            if curl -fsS "$APP_URL/api/v1/health"; then echo; echo "Healthy"; exit 0; fi
+            sleep 6
+          done
+          echo "Health check failed"; exit 1
