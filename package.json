@@ -1,0 +1,26 @@
+{
+  "name": "campus-mobility-platform",
+  "version": "2.0.0",
+  "description": "Campus ride-dispatch platform: Node.js + Express + PostgreSQL API, React client, RBAC, Server-Sent Events, Docker, GitHub Actions CI/CD to AWS",
+  "main": "src/server.js",
+  "scripts": {
+    "start": "node src/server.js",
+    "dev": "node --watch src/server.js",
+    "db:reset": "node src/db/reset.js",
+    "test": "node --test --test-concurrency=1 test/lifecycle.test.js test/endpoints.test.js",
+    "bench:latency": "node bench/latency.js",
+    "bench:polling": "node bench/polling-vs-sse.js",
+    "test:coverage": "node --test --test-concurrency=1 --experimental-test-coverage --test-coverage-include='src/**' --test-coverage-lines=80 test/lifecycle.test.js test/endpoints.test.js",
+    "client:dev": "npm --prefix client run dev",
+    "client:build": "npm --prefix client ci && npm --prefix client run build",
+    "bench:load": "k6 run bench/load-test.k6.js",
+    "create-admin": "node src/db/create-admin.js"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "express": "^5.1.0",
+    "pg": "^8.13.0"
+  }
+}
